@@ -19,3 +19,9 @@ own config, not the Codex CLI config.
   touching `codex.bearer_token`.
 - After changing the config, restart the running app from
   `/Users/rvt/tokemon/dist/Tokemon.app` or the installed Tokemon app bundle.
+
+## Commits
+
+- Do not add AI attribution to commits or pull requests: no
+  `Co-Authored-By: Claude ...` trailers, no "Generated with Claude Code"
+  lines, and no mention of Claude or AI assistance in commit messages.
