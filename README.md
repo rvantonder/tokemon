@@ -4,7 +4,7 @@ macOS menu bar + floating overlay for monitoring token usage across LLM services
 
 ![Tokemon overlay](screenshot.png)
 
-Tracks usage for **Claude**, **OpenRouter**, **Amp**, and **Codex** in a single always-on-top window.
+Tracks usage for **Claude**, **Codex**, **Gemini**, and **OpenRouter** in a single always-on-top window.
 
 ## Install
 
@@ -38,9 +38,8 @@ Tokemon reads `~/.config/tokemon/config.json` (created from `config.example.json
   "openrouter": {
     "api_key": "sk-or-v1-..."
   },
-  "amp": {
-    "session_cookie": "<cookie>",
-    "hide_free_tier": false
+  "gemini": {
+    "browsers": ["chrome"]
   },
   "codex": {
     "bearer_token": "<token>"
@@ -56,11 +55,15 @@ Tokemon reads `~/.config/tokemon/config.json` (created from `config.example.json
 }
 ```
 
-This gives you the standard rows shown in the overlay: **Claude 5hr** (5h window), **Codex 5hr** (current window), **Amp 10hr** (free tier), **Claude wk** (7d window), **Amp** (credits), **Codex wk** (7d window), and **OpenRouter**. Add entries under `codex_accounts` to monitor additional Codex accounts; each account gets its own `5hr` and `wk` rows.
+This gives you the standard rows shown in the overlay: **Claude 5hr** (5h window), **Codex 5hr** (current window), **Claude wk** (7d window), **Codex wk** (7d window), **Gemini 5hr** / **Gemini wk**, and **OpenRouter**. Add entries under `codex_accounts` to monitor additional Codex accounts; each account gets its own `5hr` and `wk` rows.
 
 ### Setup
 
-`codex` remains the primary backward-compatible account. Extra Codex accounts go in `codex_accounts` with a unique `id` and the label you want displayed in Tokemon, for example `Codex2`. You can optionally set `dot_hex` on a Codex account to override its accent color, and `amp.hide_free_tier` to hide the `Amp 10hr` row.
+`codex` remains the primary backward-compatible account. Extra Codex accounts go in `codex_accounts` with a unique `id` and the label you want displayed in Tokemon, for example `Codex2`. You can optionally set `dot_hex` on a Codex account to override its accent color.
+
+The primary `codex` account needs no token either: Tokemon reads your chatgpt.com login cookie from the browser and exchanges it at `chatgpt.com/api/auth/session` for a short-lived access token, refreshing it automatically. `codex.bearer_token` is only a fallback (set `"use_browser_session": false` to use it exclusively). Extra `codex_accounts` still need their own `bearer_token`, since the browser holds only one ChatGPT login.
+
+Gemini needs no credential: Tokemon reads your Google cookies from the browsers listed in `gemini.browsers` (like Claude) and parses the usage embedded in https://gemini.google.com/usage. Stay signed in to Gemini in that browser. Remove the `gemini` block (or set `"disabled": true`) to hide the Gemini rows.
 
 Paste the following prompt into your favorite AI coding agent and follow it to populate `~/.config/tokemon/config.json`:
 
@@ -75,10 +78,6 @@ Write them to ~/.config/tokemon/config.json using this template:
   },
   "openrouter": {
     "api_key": "sk-or-v1-..."
-  },
-  "amp": {
-    "session_cookie": "<session-cookie>",
-    "hide_free_tier": false
   },
   "codex": {
     "bearer_token": "<bearer-token>"
@@ -105,11 +104,6 @@ Use Playwright to:
 Use Playwright to:
 1. Open https://openrouter.ai/settings/keys (I should already be logged in)
 2. Copy an existing API key, or create one and copy it
-
-**Amp** — I need a session cookie from ampcode.com.
-Use Playwright to:
-1. Open https://ampcode.com/settings (I should already be logged in)
-2. Extract the cookie header from any network request to ampcode.com
 
 **Codex** — I need one bearer token per ChatGPT account from chatgpt.com.
 Use Playwright to:
@@ -153,7 +147,7 @@ You can add custom services via the `extra_services` array in config. Each entry
 
 Tokemon runs a background thread that polls each configured service's usage API endpoint every 60 seconds. Each service authenticates with the credential you provide (session cookie, API key, or bearer token) and the response is parsed for `used`, `limit`, and `reset` fields. The overlay window is updated in place — no server, no daemon, no background process beyond the app itself. The SwiftBar/xbar plugin variant (`tokemon.1m.py`) relies on xbar's built-in refresh mechanism instead.
 
-> **Disclaimer:** Tokemon is an unofficial personal tool and is not affiliated with, endorsed by, or supported by Anthropic, OpenRouter, Sourcegraph (Amp), or OpenAI. It accesses usage data from each service using credentials you provide (session cookies, API keys, bearer tokens). Those credentials are stored locally in `~/.config/tokemon/config.json` and are sent only to the respective service's own API endpoint. No data is collected, transmitted, or shared by this tool beyond those direct API calls. Use at your own risk. Session cookies and tokens are sensitive — treat the config file like a password and ensure it is not committed to version control or shared.
+> **Disclaimer:** Tokemon is an unofficial personal tool and is not affiliated with, endorsed by, or supported by Anthropic, OpenRouter, OpenAI, or Google. It accesses usage data from each service using credentials you provide (session cookies, API keys, bearer tokens). Those credentials are stored locally in `~/.config/tokemon/config.json` and are sent only to the respective service's own API endpoint. No data is collected, transmitted, or shared by this tool beyond those direct API calls. Use at your own risk. Session cookies and tokens are sensitive — treat the config file like a password and ensure it is not committed to version control or shared.
 
 ## License
 

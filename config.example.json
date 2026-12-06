@@ -11,12 +11,14 @@
     "api_key": "sk-or-v1-..."
   },
 
-  "amp": {
-    "session_cookie": "",
-    "hide_free_tier": false
+  "gemini": {
+    "_comment": "Reads Google cookies from your browser; just stay signed in to gemini.google.com. Remove this block to hide the Gemini rows.",
+    "browsers": ["chrome", "firefox"]
   },
 
   "codex": {
+    "_comment": "Uses your chatgpt.com login from the browser; bearer_token is an optional fallback.",
+    "browsers": ["chrome", "firefox"],
     "bearer_token": ""
   },
 

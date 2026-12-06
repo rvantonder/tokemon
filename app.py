@@ -87,20 +87,20 @@ SERVICE_TYPE_DOT_HEX = {
     "claude_5h":  "#d97757",
     "claude_7d":  "#b86447",
     "openrouter": "#94a3b8",
-    "amp":          "#b9f7ce",
-    "amp_credits":  "#7ce8a0",
     "codex":        "#6b95c7",   # muted #024ede
     "codex_7d":     "#5679a6",
+    "gemini_5h":    "#7b9be6",
+    "gemini_7d":    "#9177c7",
 }
 
 SERVICE_BAR_COLOR_TYPES = {
     "claude_5h",
     "claude_7d",
-    "amp",
-    "amp_credits",
     "openrouter",
     "codex",
     "codex_7d",
+    "gemini_5h",
+    "gemini_7d",
 }
 
 
@@ -113,8 +113,8 @@ SERVICE_BAR_COLOR_TYPES = {
 BUILTIN_SERVICES = [
     {"id": "claude_5h",   "label": "Claude 5hr",  "type": "claude_5h"},
     {"id": "claude_7d",   "label": "Claude wk",   "type": "claude_7d"},
-    {"id": "amp",         "label": "Amp 10hr",    "type": "amp"},
-    {"id": "amp_credits", "label": "Amp",         "type": "amp_credits"},
+    {"id": "gemini_5h",   "label": "Gemini 5hr",  "type": "gemini_5h"},
+    {"id": "gemini_7d",   "label": "Gemini wk",   "type": "gemini_7d"},
     {"id": "openrouter",  "label": "OpenRouter",  "type": "openrouter"},
 ]
 
@@ -122,10 +122,8 @@ BUILTIN_SERVICES = [
 def _builtin_service_enabled(service_id: str, cfg: dict) -> bool:
     if service_id in {"claude_5h", "claude_7d"}:
         return bool(cfg.get("claude", {}).get("org_id"))
-    if service_id == "amp":
-        return bool(cfg.get("amp", {}).get("session_cookie")) and not cfg.get("amp", {}).get("hide_free_tier")
-    if service_id == "amp_credits":
-        return bool(cfg.get("amp", {}).get("session_cookie"))
+    if service_id in {"gemini_5h", "gemini_7d"}:
+        return isinstance(cfg.get("gemini"), dict) and not cfg["gemini"].get("disabled")
     if service_id == "openrouter":
         return bool(cfg.get("openrouter", {}).get("api_key"))
     return True
@@ -139,12 +137,15 @@ def _slugify_service_id(text: str) -> str:
 def _normalize_codex_accounts(cfg: dict) -> list[dict]:
     accounts: list[dict] = []
 
-    legacy_bearer = cfg.get("codex", {}).get("bearer_token")
-    if legacy_bearer:
+    # The primary account can authenticate from the browser's ChatGPT session
+    # (see _codex_browser_token), so a "codex" block alone enables it.
+    primary = cfg.get("codex")
+    if isinstance(primary, dict) and not primary.get("disabled"):
         accounts.append({
             "id": "codex",
             "label": "Codex",
-            "bearer_token": legacy_bearer,
+            "bearer_token": primary.get("bearer_token", ""),
+            "browser_auth": primary.get("use_browser_session", True),
         })
 
     used_ids = {acct["id"] for acct in accounts}
@@ -209,7 +210,7 @@ def load_services(cfg: dict) -> list[dict]:
         if svc_id in builtin_services:
             ordered.append(builtin_services[svc_id])
     ordered.extend(codex_services)
-    for svc_id in ("amp", "amp_credits", "openrouter"):
+    for svc_id in ("gemini_5h", "gemini_7d", "openrouter"):
         if svc_id in builtin_services:
             ordered.append(builtin_services[svc_id])
 
@@ -645,215 +646,82 @@ def parse_generic(data: dict, svc: dict) -> tuple[str, str, list[str]]:
     return bar_lbl, mb_lbl, details
 
 
-# ─── Service: Amp ────────────────────────────────────────────────────────────
-#
-# Amp uses SvelteKit's devalue compressed format.
-# Response: {"type":"result","result":"[{schema}, val0, val1, ...]"}
-# Decoded:  {"bucket":"ubi", "quota":1500, "used":1060.5, "hourlyReplenishment":63, ...}
-# Units:    quota/used are in cents  (1500 = $15.00)
+# ─── Service: Codex ─────────────────────────────────────────────────────────
 
-AMP_DEFAULT_ENDPOINT = "https://ampcode.com/_app/remote/rjke8/getAccountSettingsPanelData"
+_codex_browser_token: list = [0.0, ""]   # [expiry epoch secs, access token]
 
 
-def _decode_sveltekit(data) -> dict:
-    """Recursively expand SvelteKit devalue compressed array into nested dicts/lists.
-    Accepts a JSON string or an already-parsed list."""
-    arr = json.loads(data) if isinstance(data, str) else data
-    if not isinstance(arr, list) or not arr:
-        return {}
-
-    def _resolve(idx, seen=None):
-        if not isinstance(idx, int) or idx >= len(arr):
-            return idx
-        if seen is None:
-            seen = set()
-        if idx in seen:
-            return arr[idx]
-        seen = seen | {idx}
-        val = arr[idx]
-        if isinstance(val, dict):
-            return {k: _resolve(v, seen) for k, v in val.items()}
-        if isinstance(val, list):
-            return [_resolve(v, seen) for v in val]
-        return val
-
-    return _resolve(0)
-
-
-def _decode_sveltekit_remote_payload(outer: dict) -> dict:
-    """Decode old and current SvelteKit remote response envelopes."""
-    if not isinstance(outer, dict):
-        return outer
-    if outer.get("type") == "error":
-        msg = (outer.get("error") or {}).get("message", "unknown")
-        return {"_error": msg}
-
-    payload = None
-    if outer.get("type") == "result" and "result" in outer:
-        payload = outer.get("result")
-    elif "data" in outer:
-        payload = outer.get("data")
-    if payload is None:
-        return outer
-
-    decoded = _decode_sveltekit(payload)
-    if isinstance(decoded, dict) and "_" in decoded:
-        return decoded["_"]
-    return decoded
-
-
-def fetch_amp(cfg: dict, _svc: dict) -> dict:
-    amp_cfg  = cfg.get("amp", {})
-    cookie   = amp_cfg.get("session_cookie", "")
-    endpoint = amp_cfg.get("endpoint", AMP_DEFAULT_ENDPOINT)
-
-    if not cookie:
-        return {"_error": "no session cookie", "_unconfigured": True}
-
-    headers = {
-        "Cookie": cookie,
-        "content-type": "application/json",
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
-        "Referer": "https://ampcode.com/settings",
-        "x-sveltekit-pathname": "/settings",
-    }
+def _jwt_exp(token: str) -> float:
+    import base64
     try:
-        r = requests.get(endpoint, headers=headers, timeout=10)
-        r.raise_for_status()
-        outer = r.json()
-        return _decode_sveltekit_remote_payload(outer)
-    except requests.HTTPError as e:
-        code = e.response.status_code
-        if code == 404:
-            return {"_error": "endpoint stale — update amp.endpoint in config"}
-        return {"_error": f"HTTP {code}"}
-    except Exception as e:
-        return {"_error": str(e)[:60]}
+        payload = token.split(".")[1]
+        return float(json.loads(base64.urlsafe_b64decode(payload + "==")).get("exp", 0))
+    except Exception:
+        return 0.0
 
 
-def parse_amp(data: dict, _svc: dict) -> tuple[str, str, list[str]]:
-    if data.get("_unconfigured"):
-        return "not configured", "–", ["Set amp.session_cookie in config"]
-    if err := data.get("_error"):
-        return f"✗ {err}", "✗", [f"Error: {err}"]
+def _get_codex_browser_token(cfg: dict, force: bool = False) -> str:
+    """Mint a ChatGPT access token from the browser's chatgpt.com login cookie.
 
-    usage = data.get("freeTierUsage") if isinstance(data.get("freeTierUsage"), dict) else data
-    status = data.get("freeTierStatus") if isinstance(data.get("freeTierStatus"), dict) else {}
+    chatgpt.com/api/auth/session returns a short-lived (~days) accessToken for
+    the signed-in session; cache it until shortly before it expires.
+    """
+    if not force and _codex_browser_token[1] and _time.time() < _codex_browser_token[0] - 300:
+        return _codex_browser_token[1]
+    try:
+        import browser_cookie3
+    except ImportError:
+        return ""
+    for loader_name in cfg.get("codex", {}).get("browsers", ["chrome", "firefox"]):
+        try:
+            jar = getattr(browser_cookie3, loader_name)(domain_name="chatgpt.com")
+            if not any(c.name.startswith("__Secure-next-auth.session-token") for c in jar):
+                continue
+            r = requests.get(
+                "https://chatgpt.com/api/auth/session",
+                cookies=jar,
+                headers={"User-Agent": CLAUDE_HEADERS["User-Agent"], "Accept": "application/json"},
+                timeout=10,
+            )
+            token = r.json().get("accessToken", "") if r.ok else ""
+            if token:
+                _codex_browser_token[0] = _jwt_exp(token) or (_time.time() + 3600)
+                _codex_browser_token[1] = token
+                return token
+        except Exception:
+            continue
+    return ""
 
-    quota  = usage.get("quota")            # cents, e.g. 1500 = $15.00
-    used   = usage.get("used")             # cents, e.g. 1060.5
-    hourly = usage.get("hourlyReplenishment")  # cents/hr, e.g. 63 = $0.63/hr
 
-    if quota is None or used is None:
-        return "? (see details)", "Amp ?", [f"Raw: {json.dumps(data)[:80]}"]
-
-    quota_usd     = quota / 100
-    used_usd      = used / 100
-    remaining_usd = quota_usd - used_usd
-    pct_used      = int(100 * used / quota) if quota else 0
-
-    details = [
-        f"${remaining_usd:.2f} left of ${quota_usd:.2f}",
-        f"Used: ${used_usd:.2f}",
-    ]
-    if hourly:
-        details.append(f"Replenishes +${hourly/100:.2f}/hr")
-    multiplier = status.get("freeTierMultiplier")
-    if multiplier and multiplier != 1:
-        details.append(f"Multiplier: {multiplier:g}x")
-
-    data["_display_label"] = "Amp 10hr"
-    return (
-        f"{_bar(pct_used)} ${remaining_usd:.2f}",
-        f"Amp ${remaining_usd:.2f}",
-        details,
+def _codex_usage_request(bearer: str) -> requests.Response:
+    return requests.get(
+        "https://chatgpt.com/backend-api/wham/usage",
+        headers={
+            "Authorization": f"Bearer {bearer}",
+            "Referer": "https://chatgpt.com/codex/cloud/settings/usage",
+            "x-openai-target-path": "/backend-api/wham/usage",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+        },
+        timeout=10,
     )
 
 
-# ─── Service: Amp Credits ────────────────────────────────────────────────────
-#
-# Fetches credit balance from the account settings panel remote.
-# The devalue-encoded node contains: credits.paid.{used, available} in cents.
-
-AMP_ACCOUNT_SETTINGS_ENDPOINT = "https://ampcode.com/_app/remote/rjke8/getAccountSettingsPanelData"
-
-
-def fetch_amp_credits(cfg: dict, _svc: dict) -> dict:
-    amp_cfg  = cfg.get("amp", {})
-    cookie   = amp_cfg.get("session_cookie", "")
-
-    if not cookie:
-        return {"_error": "no session cookie", "_unconfigured": True}
-
-    headers = {
-        "Cookie": cookie,
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
-        "Referer": "https://ampcode.com/settings",
-        "x-sveltekit-pathname": "/settings",
-    }
-    try:
-        r = requests.get(AMP_ACCOUNT_SETTINGS_ENDPOINT, headers=headers, timeout=10)
-        r.raise_for_status()
-        outer = r.json()
-        data = _decode_sveltekit_remote_payload(outer)
-        if isinstance(data, dict) and (data.get("_error") or "credits" in data):
-            return data
-        return {"_error": "credits node not found"}
-    except requests.HTTPError as e:
-        return {"_error": f"HTTP {e.response.status_code}"}
-    except Exception as e:
-        return {"_error": str(e)[:60]}
-
-
-def parse_amp_credits(data: dict, _svc: dict) -> tuple[str, str, list[str]]:
-    if data.get("_unconfigured"):
-        return "not configured", "–", ["Set amp.session_cookie in config"]
-    if err := data.get("_error"):
-        return f"✗ {err}", "✗", [f"Error: {err}"]
-
-    credits = data.get("credits")
-    if not isinstance(credits, dict):
-        return "? (see details)", "AC ?", [f"Raw: {json.dumps(data)[:80]}"]
-
-    paid       = credits.get("paid", {})
-    free       = credits.get("free", {})
-    paid_avail = (paid.get("available") or 0) / 100   # cents → dollars
-    paid_used  = (paid.get("used") or 0) / 100
-    free_avail = (free.get("available") or 0) / 100
-    # When free tier is overdrawn, the deficit comes out of paid credits
-    balance    = paid_avail + min(0, free_avail)
-    total      = paid_used + paid_avail
-
-    details = [
-        f"Balance: ${balance:.2f}",
-        f"Spent: ${paid_used:.2f} / ${total:.2f}",
-    ]
-
-    return f"{_bar(100)} ${balance:.2f}", f"AC ${balance:.2f}", details
-
-
-# ─── Service: Codex ─────────────────────────────────────────────────────────
-
 def fetch_codex(cfg: dict, _svc: dict) -> dict:
     account_id = _svc.get("account_id", "codex")
-    bearer = ""
-    for account in _normalize_codex_accounts(cfg):
-        if account["id"] == account_id:
-            bearer = account.get("bearer_token", "")
-            break
+    account = next((a for a in _normalize_codex_accounts(cfg) if a["id"] == account_id), {})
+    use_browser = bool(account.get("browser_auth"))
+    bearer = _get_codex_browser_token(cfg) if use_browser else ""
+    bearer = bearer or account.get("bearer_token", "")
     if not bearer:
-        return {"_error": "no bearer_token in config", "_unconfigured": True}
+        hint = "sign in to chatgpt.com in Chrome" if use_browser else "no bearer_token in config"
+        return {"_error": hint, "_unconfigured": True}
     try:
-        r = requests.get(
-            "https://chatgpt.com/backend-api/wham/usage",
-            headers={
-                "Authorization": f"Bearer {bearer}",
-                "Referer": "https://chatgpt.com/codex/cloud/settings/usage",
-                "x-openai-target-path": "/backend-api/wham/usage",
-                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
-            },
-            timeout=10,
-        )
+        r = _codex_usage_request(bearer)
+        if r.status_code == 401 and use_browser:
+            # Cached browser token revoked early (e.g. re-login): mint a new one.
+            fresh = _get_codex_browser_token(cfg, force=True)
+            if fresh and fresh != bearer:
+                r = _codex_usage_request(fresh)
         r.raise_for_status()
         return r.json()
     except requests.HTTPError as e:
@@ -924,16 +792,157 @@ def parse_codex_7d(data: dict, _svc: dict) -> tuple[str, str, list[str]]:
     return bar_lbl, mb_lbl, details
 
 
+# ─── Service: Gemini ────────────────────────────────────────────────────────
+#
+# gemini.google.com/usage server-renders its Relay preload into the HTML, so a
+# plain GET with the user's Google cookies returns the usage JSON inline
+# (backslash-escaped inside a script string):
+#   "getUsageInfo":{"subscriptionTier":"TIER2","pools":[
+#     {"poolType":"GXU_WEEKLY","percentageUsed":0.0,"remainingCredits":"967680",
+#      "gxu":{"windowRefreshesAt":"2026-12-08T15:01:25.408425Z"}},
+#     {"poolType":"GXU_FIVE_HOURLY", ...}]}
+
+GEMINI_USAGE_URL = "https://gemini.google.com/usage"
+_gemini_cache: list = [0.0, {}]   # [timestamp, data]
+
+
+def _gemini_cookies(cfg: dict):
+    """Manual cookie header string, or a CookieJar read from the browser."""
+    gcfg = cfg.get("gemini", {})
+    if manual := gcfg.get("session_cookie"):
+        return manual
+    try:
+        import browser_cookie3
+    except ImportError:
+        return None
+    for loader_name in gcfg.get("browsers", ["chrome", "firefox"]):
+        try:
+            jar = getattr(browser_cookie3, loader_name)(domain_name="google.com")
+            if any(c.name in ("__Secure-1PSID", "SID") for c in jar):
+                return jar
+        except Exception:
+            continue
+    return None
+
+
+def _extract_json_array(text: str, start: int):
+    """Return the JSON array beginning at text[start] ('['), bracket-matched."""
+    depth, in_str, esc = 0, False, False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return json.loads(text[start:i + 1])
+    return None
+
+
+def _parse_gemini_usage_html(html: str) -> dict:
+    idx = html.find("getUsageInfo")
+    if idx == -1:
+        return {"_error": "usage not in page — signed in?"}
+    # The preload is a JSON string embedded in JSON (possibly nested), so
+    # collapse any run of backslashes before a quote to a bare quote.
+    chunk = re.sub(r'\\+"', '"', html[idx: idx + 6000])
+    tier = re.search(r'"subscriptionTier":"(\w+)"', chunk)
+    p = chunk.find('"pools":[')
+    if p == -1:
+        return {"_error": "no usage pools in page"}
+    pools = _extract_json_array(chunk, p + len('"pools":'))
+    if not isinstance(pools, list):
+        return {"_error": "could not parse usage pools"}
+    return {
+        "tier": tier.group(1) if tier else "",
+        "pools": {pool.get("poolType"): pool for pool in pools if isinstance(pool, dict)},
+    }
+
+
+def fetch_gemini(cfg: dict, _svc: dict) -> dict:
+    cookies = _gemini_cookies(cfg)
+    if not cookies:
+        return {"_error": "sign in to gemini.google.com in Chrome", "_unconfigured": True}
+    headers = {
+        "User-Agent": CLAUDE_HEADERS["User-Agent"],
+        "Accept": "text/html,application/xhtml+xml",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    kwargs = {"headers": headers, "timeout": 15, "allow_redirects": True}
+    if isinstance(cookies, str):
+        headers["Cookie"] = cookies
+    else:
+        kwargs["cookies"] = cookies
+    try:
+        r = requests.get(GEMINI_USAGE_URL, **kwargs)
+        r.raise_for_status()
+        if "accounts.google.com" in r.url:
+            return {"_error": "signed out of Google"}
+        result = _parse_gemini_usage_html(r.text)
+        if not result.get("_error"):
+            _gemini_cache[0] = _time.monotonic()
+            _gemini_cache[1] = result
+        return result
+    except requests.HTTPError as e:
+        return {"_error": f"HTTP {e.response.status_code}"}
+    except Exception as e:
+        return {"_error": str(e)[:50]}
+
+
+def fetch_gemini_cached(cfg: dict, _svc: dict) -> dict:
+    """Both Gemini rows share one page fetch per refresh cycle."""
+    if _time.monotonic() - _gemini_cache[0] < 55 and _gemini_cache[1]:
+        return _gemini_cache[1]
+    return fetch_gemini(cfg, _svc)
+
+
+def _parse_gemini_pool(data: dict, pool_type: str, mb_prefix: str) -> tuple[str, str, list[str]]:
+    if data.get("_unconfigured") or data.get("_error"):
+        msg = data.get("_error", "not configured")
+        return f"✗ {msg}", "–", [f"Error: {msg}"]
+    pool = (data.get("pools") or {}).get(pool_type)
+    if not pool or pool.get("percentageUsed") is None:
+        return "no data", "–", [f"No {pool_type} pool in response"]
+    # percentageUsed is a 0–1 fraction; the web UI shows round(x * 100).
+    pct = int(round(float(pool["percentageUsed"]) * 100))
+    refresh = (pool.get("gxu") or {}).get("windowRefreshesAt", "")
+    rst_short = _fmt_reset_short(refresh) if refresh else ""
+    rst_long  = _fmt_reset(refresh) if refresh else ""
+    bar = _bar(pct)
+    bar_lbl = f"{bar} {pct}% ({rst_short})" if rst_short else f"{bar} {pct}%"
+    details = [f"{bar} {pct}%  {rst_long}".rstrip()]
+    if data.get("tier"):
+        details.append(f"Tier: {data['tier']}")
+    return bar_lbl, f"{mb_prefix}{pct}%", details
+
+
+def parse_gemini_5h(data: dict, _svc: dict) -> tuple[str, str, list[str]]:
+    return _parse_gemini_pool(data, "GXU_FIVE_HOURLY", "G↑")
+
+
+def parse_gemini_7d(data: dict, _svc: dict) -> tuple[str, str, list[str]]:
+    return _parse_gemini_pool(data, "GXU_WEEKLY", "G↗")
+
+
 # ─── Dispatch table ──────────────────────────────────────────────────────────
 
 HANDLERS = {
     "claude_5h":   (fetch_claude_cached, parse_claude_5h),
     "claude_7d":   (fetch_claude_cached, parse_claude_7d),
     "openrouter":  (fetch_openrouter,    parse_openrouter),
-    "amp":          (fetch_amp,           parse_amp),
-    "amp_credits":  (fetch_amp_credits,  parse_amp_credits),
     "codex":        (fetch_codex,        parse_codex),
     "codex_7d":     (fetch_codex,        parse_codex_7d),
+    "gemini_5h":    (fetch_gemini_cached, parse_gemini_5h),
+    "gemini_7d":    (fetch_gemini_cached, parse_gemini_7d),
     "generic":     (fetch_generic,       parse_generic),
 }
 

@@ -7,7 +7,7 @@
 
 """
 Tokemon — SwiftBar/xbar menu bar plugin
-Shows remaining credits/usage for Claude.ai, Amp, and OpenRouter.
+Shows remaining credits/usage for Claude.ai and OpenRouter.
 
 Config file: ~/.config/tokemon/config.json
 See config.example.json alongside this script for the schema.
@@ -213,66 +213,6 @@ def format_openrouter(data: dict) -> tuple[str, list[str]]:
     return label, lines
 
 
-# ─── Amp ─────────────────────────────────────────────────────────────────────
-
-def fetch_amp(cfg: dict) -> dict | None:
-    amp_cfg = cfg.get("amp", {})
-
-    # TODO: fill in once you identify the endpoint.
-    # Options observed so far:
-    #   - session cookie approach (like Claude)
-    #   - API key header
-    #   - CLI: `amp usage` or similar
-    api_key = amp_cfg.get("api_key")
-    session_cookie = amp_cfg.get("session_cookie")
-    endpoint = amp_cfg.get("endpoint")  # e.g. https://ampcode.com/api/usage
-
-    if not endpoint:
-        return None
-
-    headers = {"User-Agent": "Mozilla/5.0"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    if session_cookie:
-        headers["Cookie"] = session_cookie
-
-    try:
-        r = requests.get(endpoint, headers=headers, timeout=10)
-        r.raise_for_status()
-        return r.json()
-    except requests.HTTPError as e:
-        return {"error": f"HTTP {e.response.status_code}"}
-    except Exception as e:
-        return {"error": str(e)}
-
-
-def format_amp(data: dict) -> tuple[str, list[str]]:
-    if "error" in data:
-        return f"Amp: ✗ {data['error']}", []
-
-    # Adapt once you know the response shape
-    used = data.get("used") or data.get("tokens_used")
-    limit = data.get("limit") or data.get("tokens_limit")
-    resets_in = data.get("resets_in") or data.get("next_topup")
-
-    if limit and used is not None:
-        pct = int(100 * used / limit)
-        bar = _progress_bar(pct)
-        label = f"Amp {bar} {pct}%"
-        lines = [f"Amp | size=13", f"Used: {_fmt_num(used)} / {_fmt_num(limit)}"]
-    elif used is not None:
-        label = f"Amp: {_fmt_num(used)} used"
-        lines = [f"Amp | size=13", f"Used: {_fmt_num(used)}"]
-    else:
-        label = "Amp: ?"
-        lines = [f"Amp raw: {json.dumps(data)[:120]}"]
-
-    if resets_in:
-        lines.append(f"Next top-up: {resets_in}")
-
-    return label, lines
-
-
 # ─── Helpers ─────────────────────────────────────────────────────────────────
 
 def _progress_bar(pct: int, width: int = 8) -> str:
@@ -297,11 +237,10 @@ def main():
     labels = []
     dropdown = []
 
-    # Fetch all three
+    # Fetch all
     for name, fetcher, formatter in [
         ("claude", fetch_claude_usage, format_claude),
         ("openrouter", fetch_openrouter, format_openrouter),
-        ("amp", fetch_amp, format_amp),
     ]:
         try:
             data = fetcher(cfg)
