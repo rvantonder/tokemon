@@ -2,7 +2,7 @@
 
 macOS menu bar + floating overlay for monitoring token usage across LLM services.
 
-![Tokemon overlay](screenshot.png)
+<img src="overlay.png" alt="Tokemon overlay" width="400">
 
 Tracks usage for **Claude**, **Codex**, **Gemini**, and **OpenRouter** in a single always-on-top window.
 
