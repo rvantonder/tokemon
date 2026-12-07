@@ -9,7 +9,7 @@ Tracks usage for **Claude**, **Codex**, **Gemini**, and **OpenRouter** in a sing
 ## Install
 
 ```bash
-curl -L https://github.com/rvantonder/tokemon/releases/download/0.0.5/Tokemon.0.0.5.zip -o Tokemon.zip && unzip -q Tokemon.zip && mkdir -p ~/Applications && ditto Tokemon.app ~/Applications/Tokemon.app && open ~/Applications/Tokemon.app
+curl -L https://github.com/rvantonder/tokemon/releases/download/0.0.6/Tokemon.0.0.6.zip -o Tokemon.zip && unzip -q Tokemon.zip && mkdir -p ~/Applications && ditto Tokemon.app ~/Applications/Tokemon.app && open ~/Applications/Tokemon.app
 ```
 
 Or download the latest zip from [Releases](https://github.com/rvantonder/tokemon/releases), unzip it, copy `Tokemon.app` to `/Applications` or `~/Applications`, and open it from there. If you are upgrading an existing install, quit Tokemon before replacing the app bundle.
