@@ -91,6 +91,8 @@ SERVICE_TYPE_DOT_HEX = {
     "codex_7d":     "#5679a6",
     "gemini_5h":    "#7b9be6",
     "gemini_7d":    "#9177c7",
+    "gemini_agy_5h": "#5fb3a8",
+    "gemini_agy_7d": "#4a9187",
 }
 
 SERVICE_BAR_COLOR_TYPES = {
@@ -101,6 +103,8 @@ SERVICE_BAR_COLOR_TYPES = {
     "codex_7d",
     "gemini_5h",
     "gemini_7d",
+    "gemini_agy_5h",
+    "gemini_agy_7d",
 }
 
 
@@ -113,8 +117,10 @@ SERVICE_BAR_COLOR_TYPES = {
 BUILTIN_SERVICES = [
     {"id": "claude_5h",   "label": "Claude 5hr",  "type": "claude_5h"},
     {"id": "claude_7d",   "label": "Claude wk",   "type": "claude_7d"},
-    {"id": "gemini_5h",   "label": "Gemini 5hr",  "type": "gemini_5h"},
-    {"id": "gemini_7d",   "label": "Gemini wk",   "type": "gemini_7d"},
+    {"id": "gemini_5h",   "label": "Gemini-app 5hr", "type": "gemini_5h"},
+    {"id": "gemini_7d",   "label": "Gemini-app wk",  "type": "gemini_7d"},
+    {"id": "gemini_agy_5h", "label": "Gemini 5hr",   "type": "gemini_agy_5h"},
+    {"id": "gemini_agy_7d", "label": "Gemini wk",    "type": "gemini_agy_7d"},
     {"id": "openrouter",  "label": "OpenRouter",  "type": "openrouter"},
 ]
 
@@ -124,6 +130,10 @@ def _builtin_service_enabled(service_id: str, cfg: dict) -> bool:
         return bool(cfg.get("claude", {}).get("org_id"))
     if service_id in {"gemini_5h", "gemini_7d"}:
         return isinstance(cfg.get("gemini"), dict) and not cfg["gemini"].get("disabled")
+    if service_id in {"gemini_agy_5h", "gemini_agy_7d"}:
+        # On by default whenever the agy CLI is installed.
+        acfg = cfg.get("gemini_agy", {})
+        return not acfg.get("disabled") and _agy_path(cfg) is not None
     if service_id == "openrouter":
         return bool(cfg.get("openrouter", {}).get("api_key"))
     return True
@@ -196,28 +206,51 @@ def _codex_services(cfg: dict) -> list[dict]:
     return services
 
 
+# Config key → the built-in rows it controls. Rows appear in the order their
+# keys appear in config.json; rows enabled without a key (e.g. gemini_agy,
+# auto-detected) follow in DEFAULT_SECTION_ORDER.
+CONFIG_SECTION_SERVICES = {
+    "claude":     ("claude_5h", "claude_7d"),
+    "gemini":     ("gemini_5h", "gemini_7d"),
+    "gemini_agy": ("gemini_agy_5h", "gemini_agy_7d"),
+    "openrouter": ("openrouter",),
+}
+DEFAULT_SECTION_ORDER = (
+    "claude", "codex", "codex_accounts", "gemini", "gemini_agy",
+    "openrouter", "extra_services",
+)
+
+
 def load_services(cfg: dict) -> list[dict]:
-    seen: set[str] = set()
-    services: list[dict] = []
-    codex_services = _codex_services(cfg)
     builtin_services = {
         svc["id"]: svc
         for svc in BUILTIN_SERVICES
         if _builtin_service_enabled(svc["id"], cfg)
     }
-    ordered = []
-    for svc_id in ("claude_5h", "claude_7d"):
-        if svc_id in builtin_services:
-            ordered.append(builtin_services[svc_id])
-    ordered.extend(codex_services)
-    for svc_id in ("gemini_5h", "gemini_7d", "openrouter"):
-        if svc_id in builtin_services:
-            ordered.append(builtin_services[svc_id])
+    codex_services = _codex_services(cfg)
 
-    for svc in ordered + cfg.get("extra_services", []):
-        if svc.get("id") and svc.get("label") and svc["id"] not in seen:
-            seen.add(svc["id"])
-            services.append({**svc, "type": svc.get("type", "generic")})
+    def section_rows(key: str) -> list[dict]:
+        if key in CONFIG_SECTION_SERVICES:
+            return [builtin_services[i] for i in CONFIG_SECTION_SERVICES[key]
+                    if i in builtin_services]
+        if key == "codex":
+            return [s for s in codex_services if s["account_id"] == "codex"]
+        if key == "codex_accounts":
+            return [s for s in codex_services if s["account_id"] != "codex"]
+        if key == "extra_services":
+            return list(cfg.get("extra_services", []))
+        return []
+
+    sections = [k for k in cfg if k in DEFAULT_SECTION_ORDER]
+    sections += [k for k in DEFAULT_SECTION_ORDER if k not in sections]
+
+    seen: set[str] = set()
+    services: list[dict] = []
+    for key in sections:
+        for svc in section_rows(key):
+            if svc.get("id") and svc.get("label") and svc["id"] not in seen:
+                seen.add(svc["id"])
+                services.append({**svc, "type": svc.get("type", "generic")})
     return services
 
 
@@ -899,7 +932,7 @@ def fetch_gemini(cfg: dict, _svc: dict) -> dict:
 
 
 def fetch_gemini_cached(cfg: dict, _svc: dict) -> dict:
-    """Both Gemini rows share one page fetch per refresh cycle."""
+    """Both Gemini-app rows share one page fetch per refresh cycle."""
     if _time.monotonic() - _gemini_cache[0] < 55 and _gemini_cache[1]:
         return _gemini_cache[1]
     return fetch_gemini(cfg, _svc)
@@ -933,6 +966,105 @@ def parse_gemini_7d(data: dict, _svc: dict) -> tuple[str, str, list[str]]:
     return _parse_gemini_pool(data, "GXU_WEEKLY", "G↗")
 
 
+# ─── Service: Gemini (agy) ──────────────────────────────────────────────────
+#
+# Antigravity CLI quota, as reported by `agy usage --json`. That is separate
+# from the gemini.google.com/usage (GXU) pools. The JSON's command.data.groups
+# holds per-model-group buckets, e.g. for "Gemini Models":
+#   {"id":"gemini-5h","window":"5h","remaining_fraction":0.79,
+#    "reset_time":"2026-12-07T00:05:51Z"}
+#   {"id":"gemini-weekly","window":"weekly", ...}
+
+_agy_cache: list = [0.0, {}]   # [timestamp, data]
+_AGY_FALLBACK_PATHS = ["~/.local/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
+
+
+def _agy_path(cfg: dict) -> str | None:
+    """The agy binary: gemini_agy.agy_path, then PATH, then common install dirs.
+
+    A Finder-launched app gets a minimal PATH, so the fallbacks matter."""
+    import shutil
+    if manual := cfg.get("gemini_agy", {}).get("agy_path"):
+        return os.path.expanduser(manual)
+    if found := shutil.which("agy"):
+        return found
+    for p in _AGY_FALLBACK_PATHS:
+        p = os.path.expanduser(p)
+        if os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def fetch_gemini_agy(cfg: dict, _svc: dict) -> dict:
+    agy = _agy_path(cfg)
+    if not agy:
+        return {"_error": "agy CLI not found", "_unconfigured": True}
+    try:
+        proc = subprocess.run(
+            [agy, "usage", "--json"],
+            capture_output=True, text=True, timeout=30,
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        return {"_error": "agy usage timed out"}
+    except Exception as e:
+        return {"_error": str(e)[:50]}
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError:
+        msg = (proc.stderr or proc.stdout).strip().splitlines()
+        return {"_error": (msg[-1] if msg else f"agy exit {proc.returncode}")[:50]}
+    if payload.get("status") != "SUCCESS":
+        return {"_error": str(payload.get("error") or payload.get("status") or "agy failed")[:50]}
+    buckets = {}
+    for group in ((payload.get("command") or {}).get("data") or {}).get("groups", []):
+        for b in group.get("buckets", []):
+            if b.get("id"):
+                buckets[b["id"]] = {**b, "group": group.get("name", "")}
+    if not buckets:
+        return {"_error": "no quota buckets from agy"}
+    result = {"buckets": buckets}
+    _agy_cache[0] = _time.monotonic()
+    _agy_cache[1] = result
+    return result
+
+
+def fetch_gemini_agy_cached(cfg: dict, _svc: dict) -> dict:
+    """Both agy Gemini rows share one `agy usage` run per refresh cycle."""
+    if _time.monotonic() - _agy_cache[0] < 55 and _agy_cache[1]:
+        return _agy_cache[1]
+    return fetch_gemini_agy(cfg, _svc)
+
+
+def _parse_gemini_bucket(data: dict, bucket_id: str, mb_prefix: str) -> tuple[str, str, list[str]]:
+    if data.get("_unconfigured") or data.get("_error"):
+        msg = data.get("_error", "not configured")
+        return f"✗ {msg}", "–", [f"Error: {msg}"]
+    bucket = (data.get("buckets") or {}).get(bucket_id)
+    if not bucket or bucket.get("remaining_fraction") is None:
+        return "no data", "–", [f"No {bucket_id} bucket from agy usage"]
+    pct = int(round((1 - float(bucket["remaining_fraction"])) * 100))
+    reset = bucket.get("reset_time", "")
+    if reset.startswith("1970"):   # untouched window: agy reports epoch
+        reset = ""
+    rst_short = _fmt_reset_short(reset) if reset else ""
+    rst_long  = _fmt_reset(reset) if reset else ""
+    bar = _bar(pct)
+    bar_lbl = f"{bar} {pct}% ({rst_short})" if rst_short else f"{bar} {pct}%"
+    details = [f"{bar} {pct}%  {rst_long}".rstrip()]
+    if bucket.get("group"):
+        details.append(f"Group: {bucket['group']}")
+    return bar_lbl, f"{mb_prefix}{pct}%", details
+
+
+def parse_gemini_agy_5h(data: dict, _svc: dict) -> tuple[str, str, list[str]]:
+    return _parse_gemini_bucket(data, "gemini-5h", "A↑")
+
+
+def parse_gemini_agy_7d(data: dict, _svc: dict) -> tuple[str, str, list[str]]:
+    return _parse_gemini_bucket(data, "gemini-weekly", "A↗")
+
+
 # ─── Dispatch table ──────────────────────────────────────────────────────────
 
 HANDLERS = {
@@ -943,6 +1075,8 @@ HANDLERS = {
     "codex_7d":     (fetch_codex,        parse_codex_7d),
     "gemini_5h":    (fetch_gemini_cached, parse_gemini_5h),
     "gemini_7d":    (fetch_gemini_cached, parse_gemini_7d),
+    "gemini_agy_5h": (fetch_gemini_agy_cached, parse_gemini_agy_5h),
+    "gemini_agy_7d": (fetch_gemini_agy_cached, parse_gemini_agy_7d),
     "generic":     (fetch_generic,       parse_generic),
 }
 

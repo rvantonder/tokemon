@@ -12,8 +12,13 @@
   },
 
   "gemini": {
-    "_comment": "Reads Google cookies from your browser; just stay signed in to gemini.google.com. Remove this block to hide the Gemini rows.",
+    "_comment": "Reads Google cookies from your browser; just stay signed in to gemini.google.com. Remove this block to hide the Gemini-app rows.",
     "browsers": ["chrome", "firefox"]
+  },
+
+  "gemini_agy": {
+    "_comment": "Antigravity CLI quota via `agy usage --json`; shown automatically when agy is installed. Set agy_path if agy is not on PATH or in ~/.local/bin, or disabled: true to hide.",
+    "agy_path": ""
   },
 
   "codex": {
