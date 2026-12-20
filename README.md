@@ -55,7 +55,7 @@ Tokemon reads `~/.config/tokemon/config.json` (created from `config.example.json
 }
 ```
 
-This gives you the standard rows shown in the overlay: **Claude 5hr** (5h window), **Codex 5hr** (current window), **Claude wk** (7d window), **Codex wk** (7d window), **Gemini 5hr** / **Gemini wk** (agy), **Gemini-app 5hr** / **Gemini-app wk**, and **OpenRouter**. Add entries under `codex_accounts` to monitor additional Codex accounts; each account gets its own `5hr` and `wk` rows. Rows appear in the order their sections (`claude`, `codex`, `codex_accounts`, `gemini`, `gemini_agy`, `openrouter`, `extra_services`) appear in `config.json`; enabled sections you leave out (such as `gemini_agy`, which turns on whenever `agy` is installed) are listed after them.
+This gives you the standard rows shown in the overlay: **Claude 5hr** (5h window), **Codex 5hr** (current window), **Claude wk** (7d window), **Codex wk** (7d window), **Gemini 5hr** / **Gemini wk** (agy), **Agy-Claude 5hr** / **Agy-Claude wk** (agy 3P models), **Gemini-app 5hr** / **Gemini-app wk**, and **OpenRouter**. Add entries under `codex_accounts` to monitor additional Codex accounts; each account gets its own `5hr` and `wk` rows. Rows appear in the order their sections (`claude`, `codex`, `codex_accounts`, `gemini`, `gemini_agy`, `claude_agy`, `openrouter`, `extra_services`) appear in `config.json`; enabled sections you leave out (such as `gemini_agy` and `claude_agy`, which turn on whenever `agy` is installed) are listed after them.
 
 ### Setup
 
@@ -65,7 +65,7 @@ The primary `codex` account needs no token either: Tokemon reads your chatgpt.co
 
 The **Gemini-app** rows need no credential: Tokemon reads your Google cookies from the browsers listed in `gemini.browsers` (like Claude) and parses the usage embedded in https://gemini.google.com/usage. Stay signed in to Gemini in that browser. Remove the `gemini` block (or set `"disabled": true`) to hide the Gemini-app rows.
 
-The **Gemini** rows track the separate Antigravity CLI quota (the "Gemini Models" 5-hour and weekly limits from `agy usage --json`), which is not counted on gemini.google.com/usage. The rows appear automatically when `agy` is installed (on `PATH` or in `~/.local/bin`) and signed in. Set `gemini_agy.agy_path` if it lives elsewhere, or `"gemini_agy": {"disabled": true}` to hide them.
+The **Gemini** and **Agy-Claude** rows track the separate Antigravity CLI quotas from `agy usage --json` ("Gemini Models" and "Claude and GPT models" 5-hour and weekly limits), which are not counted on gemini.google.com/usage. Both pairs appear automatically when `agy` is installed (on `PATH` or in `~/.local/bin`) and signed in. Set `gemini_agy.agy_path` if it lives elsewhere, or `"gemini_agy": {"disabled": true}` / `"claude_agy": {"disabled": true}` to hide either pair independently.
 
 Paste the following prompt into your favorite AI coding agent and follow it to populate `~/.config/tokemon/config.json`:
 

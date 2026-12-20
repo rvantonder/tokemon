@@ -93,6 +93,8 @@ SERVICE_TYPE_DOT_HEX = {
     "gemini_7d":    "#9177c7",
     "gemini_agy_5h": "#5fb3a8",
     "gemini_agy_7d": "#4a9187",
+    "claude_agy_5h": "#d4a359",
+    "claude_agy_7d": "#b08546",
 }
 
 SERVICE_BAR_COLOR_TYPES = {
@@ -105,6 +107,8 @@ SERVICE_BAR_COLOR_TYPES = {
     "gemini_7d",
     "gemini_agy_5h",
     "gemini_agy_7d",
+    "claude_agy_5h",
+    "claude_agy_7d",
 }
 
 
@@ -119,8 +123,10 @@ BUILTIN_SERVICES = [
     {"id": "claude_7d",   "label": "Claude wk",   "type": "claude_7d"},
     {"id": "gemini_5h",   "label": "Gemini-app 5hr", "type": "gemini_5h"},
     {"id": "gemini_7d",   "label": "Gemini-app wk",  "type": "gemini_7d"},
-    {"id": "gemini_agy_5h", "label": "Gemini 5hr",   "type": "gemini_agy_5h"},
-    {"id": "gemini_agy_7d", "label": "Gemini wk",    "type": "gemini_agy_7d"},
+    {"id": "gemini_agy_5h", "label": "Gemini 5hr",     "type": "gemini_agy_5h"},
+    {"id": "gemini_agy_7d", "label": "Gemini wk",      "type": "gemini_agy_7d"},
+    {"id": "claude_agy_5h", "label": "Agy-Claude 5hr", "type": "claude_agy_5h"},
+    {"id": "claude_agy_7d", "label": "Agy-Claude wk",  "type": "claude_agy_7d"},
     {"id": "openrouter",  "label": "OpenRouter",  "type": "openrouter"},
 ]
 
@@ -133,6 +139,10 @@ def _builtin_service_enabled(service_id: str, cfg: dict) -> bool:
     if service_id in {"gemini_agy_5h", "gemini_agy_7d"}:
         # On by default whenever the agy CLI is installed.
         acfg = cfg.get("gemini_agy", {})
+        return not acfg.get("disabled") and _agy_path(cfg) is not None
+    if service_id in {"claude_agy_5h", "claude_agy_7d"}:
+        # On by default whenever the agy CLI is installed.
+        acfg = cfg.get("claude_agy", {})
         return not acfg.get("disabled") and _agy_path(cfg) is not None
     if service_id == "openrouter":
         return bool(cfg.get("openrouter", {}).get("api_key"))
@@ -213,10 +223,11 @@ CONFIG_SECTION_SERVICES = {
     "claude":     ("claude_5h", "claude_7d"),
     "gemini":     ("gemini_5h", "gemini_7d"),
     "gemini_agy": ("gemini_agy_5h", "gemini_agy_7d"),
+    "claude_agy": ("claude_agy_5h", "claude_agy_7d"),
     "openrouter": ("openrouter",),
 }
 DEFAULT_SECTION_ORDER = (
-    "claude", "codex", "codex_accounts", "gemini", "gemini_agy",
+    "claude", "codex", "codex_accounts", "gemini", "gemini_agy", "claude_agy",
     "openrouter", "extra_services",
 )
 
@@ -966,25 +977,29 @@ def parse_gemini_7d(data: dict, _svc: dict) -> tuple[str, str, list[str]]:
     return _parse_gemini_pool(data, "GXU_WEEKLY", "G↗")
 
 
-# ─── Service: Gemini (agy) ──────────────────────────────────────────────────
+# ─── Service: Antigravity CLI (agy) ─────────────────────────────────────────
 #
 # Antigravity CLI quota, as reported by `agy usage --json`. That is separate
 # from the gemini.google.com/usage (GXU) pools. The JSON's command.data.groups
-# holds per-model-group buckets, e.g. for "Gemini Models":
+# holds per-model-group buckets, e.g. for "Gemini Models" and
+# "Claude and GPT models":
 #   {"id":"gemini-5h","window":"5h","remaining_fraction":0.79,
 #    "reset_time":"2026-12-07T00:05:51Z"}
 #   {"id":"gemini-weekly","window":"weekly", ...}
+#   {"id":"3p-5h","window":"5h", ...}
+#   {"id":"3p-weekly","window":"weekly", ...}
 
 _agy_cache: list = [0.0, {}]   # [timestamp, data]
 _AGY_FALLBACK_PATHS = ["~/.local/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
 
 
 def _agy_path(cfg: dict) -> str | None:
-    """The agy binary: gemini_agy.agy_path, then PATH, then common install dirs.
+    """The agy binary: gemini_agy/claude_agy agy_path, then PATH, then common install dirs.
 
     A Finder-launched app gets a minimal PATH, so the fallbacks matter."""
     import shutil
-    if manual := cfg.get("gemini_agy", {}).get("agy_path"):
+    if manual := (cfg.get("gemini_agy", {}).get("agy_path")
+                  or cfg.get("claude_agy", {}).get("agy_path")):
         return os.path.expanduser(manual)
     if found := shutil.which("agy"):
         return found
@@ -1030,7 +1045,7 @@ def fetch_gemini_agy(cfg: dict, _svc: dict) -> dict:
 
 
 def fetch_gemini_agy_cached(cfg: dict, _svc: dict) -> dict:
-    """Both agy Gemini rows share one `agy usage` run per refresh cycle."""
+    """All agy rows share one `agy usage` run per refresh cycle."""
     if _time.monotonic() - _agy_cache[0] < 55 and _agy_cache[1]:
         return _agy_cache[1]
     return fetch_gemini_agy(cfg, _svc)
@@ -1044,7 +1059,7 @@ def _parse_gemini_bucket(data: dict, bucket_id: str, mb_prefix: str) -> tuple[st
     if not bucket or bucket.get("remaining_fraction") is None:
         return "no data", "–", [f"No {bucket_id} bucket from agy usage"]
     pct = int(round((1 - float(bucket["remaining_fraction"])) * 100))
-    reset = bucket.get("reset_time", "")
+    reset = bucket.get("reset_time") or ""
     if reset.startswith("1970"):   # untouched window: agy reports epoch
         reset = ""
     rst_short = _fmt_reset_short(reset) if reset else ""
@@ -1065,6 +1080,14 @@ def parse_gemini_agy_7d(data: dict, _svc: dict) -> tuple[str, str, list[str]]:
     return _parse_gemini_bucket(data, "gemini-weekly", "A↗")
 
 
+def parse_claude_agy_5h(data: dict, _svc: dict) -> tuple[str, str, list[str]]:
+    return _parse_gemini_bucket(data, "3p-5h", "AC↑")
+
+
+def parse_claude_agy_7d(data: dict, _svc: dict) -> tuple[str, str, list[str]]:
+    return _parse_gemini_bucket(data, "3p-weekly", "AC↗")
+
+
 # ─── Dispatch table ──────────────────────────────────────────────────────────
 
 HANDLERS = {
@@ -1077,6 +1100,8 @@ HANDLERS = {
     "gemini_7d":    (fetch_gemini_cached, parse_gemini_7d),
     "gemini_agy_5h": (fetch_gemini_agy_cached, parse_gemini_agy_5h),
     "gemini_agy_7d": (fetch_gemini_agy_cached, parse_gemini_agy_7d),
+    "claude_agy_5h": (fetch_gemini_agy_cached, parse_claude_agy_5h),
+    "claude_agy_7d": (fetch_gemini_agy_cached, parse_claude_agy_7d),
     "generic":     (fetch_generic,       parse_generic),
 }
 

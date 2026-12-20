@@ -17,8 +17,12 @@
   },
 
   "gemini_agy": {
-    "_comment": "Antigravity CLI quota via `agy usage --json`; shown automatically when agy is installed. Set agy_path if agy is not on PATH or in ~/.local/bin, or disabled: true to hide.",
+    "_comment": "Antigravity CLI Gemini Models quota via `agy usage --json`; shown automatically when agy is installed. Set agy_path if agy is not on PATH or in ~/.local/bin, or disabled: true to hide.",
     "agy_path": ""
+  },
+
+  "claude_agy": {
+    "_comment": "Antigravity CLI Claude/GPT (3P) quota via `agy usage --json`; shown automatically when agy is installed. Reorder this key to place it next to claude or gemini_agy, or set disabled: true to hide."
   },
 
   "codex": {
